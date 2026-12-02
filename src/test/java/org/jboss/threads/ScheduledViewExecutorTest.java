@@ -3,6 +3,7 @@ package org.jboss.threads;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -248,5 +249,77 @@ public class ScheduledViewExecutorTest {
         // No more executions after shutdown
         Thread.sleep(100);
         assertThat(count.get()).isEqualTo(countAtShutdown);
+    }
+
+    // ==============================================================================================
+    // Termination task
+    // ==============================================================================================
+
+    /**
+     * The composite is terminated only once both sides are; here the composed view is the last to
+     * terminate, which it does on the thread which completes its final task.
+     */
+    @Test
+    public void testTerminationTaskRunsWhenViewTerminatesLast() {
+        ArrayDeque<Runnable> delegateTasks = new ArrayDeque<>();
+        ViewExecutor localView = ViewExecutor.builder(delegateTasks::add)
+                .unlimitedParallelism()
+                .build();
+        ScheduledViewExecutor sve = new ScheduledViewExecutor(localView, ses);
+        AtomicInteger terminationRuns = new AtomicInteger();
+        sve.setTerminationTask(terminationRuns::incrementAndGet);
+        sve.execute(() -> {
+        });
+        sve.shutdown();
+        // the scheduled side has terminated, but the view still holds an unstarted task
+        assertThat(sve.isTerminated()).isFalse();
+        assertThat(terminationRuns.get()).isZero();
+        delegateTasks.poll().run();
+        assertThat(sve.isTerminated()).isTrue();
+        assertThat(terminationRuns.get()).isOne();
+    }
+
+    /**
+     * Here the view terminates first, before the composite is even shut down, so the composite's
+     * termination task must be run by the scheduled side.
+     */
+    @Test
+    public void testTerminationTaskRunsWhenScheduledSideTerminatesLast() {
+        ViewExecutor localView = ViewExecutor.builder(Runnable::run)
+                .unlimitedParallelism()
+                .build();
+        ScheduledViewExecutor sve = new ScheduledViewExecutor(localView, ses);
+        AtomicInteger terminationRuns = new AtomicInteger();
+        sve.setTerminationTask(terminationRuns::incrementAndGet);
+        localView.shutdown();
+        assertThat(localView.isTerminated()).isTrue();
+        assertThat(sve.isTerminated()).isFalse();
+        assertThat(terminationRuns.get()).isZero();
+        sve.shutdown();
+        assertThat(sve.isTerminated()).isTrue();
+        assertThat(terminationRuns.get()).isOne();
+        // a termination task runs at most once, no matter how shutdown is subsequently requested
+        sve.shutdown(true);
+        sve.shutdownNow();
+        assertThat(terminationRuns.get()).isOne();
+    }
+
+    /**
+     * The composed view's own termination task is independent of the composite's, and must not be
+     * displaced by the hook which the composite installs on it.
+     */
+    @Test
+    public void testViewTerminationTaskIsIndependentOfCompositeTerminationTask() {
+        AtomicInteger viewTerminationRuns = new AtomicInteger();
+        AtomicInteger compositeTerminationRuns = new AtomicInteger();
+        ViewExecutor localView = ViewExecutor.builder(Runnable::run)
+                .unlimitedParallelism()
+                .terminationTask(viewTerminationRuns::incrementAndGet)
+                .build();
+        ScheduledViewExecutor sve = new ScheduledViewExecutor(localView, ses);
+        sve.setTerminationTask(compositeTerminationRuns::incrementAndGet);
+        sve.shutdown();
+        assertThat(viewTerminationRuns.get()).isOne();
+        assertThat(compositeTerminationRuns.get()).isOne();
     }
 }

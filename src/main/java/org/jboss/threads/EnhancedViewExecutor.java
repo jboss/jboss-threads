@@ -427,18 +427,6 @@ final class EnhancedViewExecutor extends ViewExecutor {
         return stateHandle.compareAndSet(this, expected, update);
     }
 
-    private Thread.UncaughtExceptionHandler uncaughtExceptionHandler() {
-        Thread.UncaughtExceptionHandler handler = getExceptionHandler();
-        if (handler != null) {
-            return handler;
-        }
-        // If not uncaught exception handler is set, use the current threads existing handler if present.
-        // Otherwise use the default JBoss logging exception handler.
-        Thread.UncaughtExceptionHandler threadHandler =
-                Thread.currentThread().getUncaughtExceptionHandler();
-        return threadHandler != null ? threadHandler : JBossExecutors.loggingExceptionHandler();
-    }
-
     @Override
     public String toString() {
         long snapshot = state;

@@ -2,6 +2,9 @@ package org.jboss.threads;
 
 import io.smallrye.common.constraint.Assert;
 
+import java.lang.invoke.ConstantBootstraps;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.security.PrivilegedAction;
 import java.util.OptionalInt;
 import java.util.concurrent.AbstractExecutorService;
@@ -14,8 +17,26 @@ import static java.security.AccessController.doPrivileged;
  */
 public abstract class ViewExecutor extends AbstractExecutorService {
 
+    private static final VarHandle terminationTaskHandle = ConstantBootstraps.fieldVarHandle(
+            MethodHandles.lookup(), "terminationTask", VarHandle.class, ViewExecutor.class, Runnable.class);
+    private static final VarHandle terminationHookHandle = ConstantBootstraps.fieldVarHandle(
+            MethodHandles.lookup(), "terminationHook", VarHandle.class, ViewExecutor.class, Runnable.class);
+
     private volatile Thread.UncaughtExceptionHandler handler;
+
+    /**
+     * The user-supplied termination task, or {@code null} if none is set or it has already been
+     * consumed by {@link #runTermination()}.
+     */
     private volatile Runnable terminationTask;
+
+    /**
+     * The internal termination hook, or {@code null} if none is set or it has already been
+     * consumed by {@link #runTermination()}. Used by composing implementations (see
+     * {@link ScheduledViewExecutor}) to observe this executor's termination without taking
+     * the user-visible {@linkplain #setTerminationTask(Runnable) termination task} slot.
+     */
+    private volatile Runnable terminationHook;
 
     // Intentionally package private to effectively seal the type.
     ViewExecutor() {}
@@ -55,19 +76,57 @@ public abstract class ViewExecutor extends AbstractExecutorService {
     /**
      * Get the termination task that is run when the executor terminates.
      *
-     * @return the termination task, or {@code null} if none is set
+     * @return the termination task, or {@code null} if none is set or it has already been run
      */
     public final Runnable getTerminationTask() {
         return terminationTask;
     }
 
     /**
-     * Set the termination task that is run when the executor terminates.
+     * Set the termination task that is run when the executor terminates, overwriting any previous
+     * setting. The task is run at most once, on the thread which carries out the final transition
+     * into the terminated state: normally a thread of the delegate executor which has just completed
+     * the last outstanding task, or the thread which calls {@code shutdown} if no tasks are
+     * outstanding. The task is run with the interrupt status cleared and with the context class
+     * loader of the running thread restored afterwards, so that no state is leaked back into the
+     * delegate executor.
+     *
+     * <p>If this executor has <em>already</em> terminated, the given task will never be run. For
+     * executors created by {@link Builder}, use {@link Builder#terminationTask(Runnable)} to
+     * establish the termination task before the executor can possibly terminate.
      *
      * @param terminationTask the termination task, or {@code null} to clear
      */
     public final void setTerminationTask(final Runnable terminationTask) {
         this.terminationTask = terminationTask;
+    }
+
+    /**
+     * Set the internal termination hook, which is run after the
+     * {@linkplain #setTerminationTask(Runnable) termination task} when this executor terminates.
+     * Like the termination task, the hook is run at most once and is cleared once consumed.
+     *
+     * @param terminationHook the termination hook, or {@code null} to clear
+     */
+    final void setTerminationHook(final Runnable terminationHook) {
+        this.terminationHook = terminationHook;
+    }
+
+    /**
+     * Get the exception handler to use for a failed task, falling back to the handler of the
+     * current thread and finally to the default logging handler.
+     *
+     * @return the exception handler to use (not {@code null})
+     */
+    final Thread.UncaughtExceptionHandler uncaughtExceptionHandler() {
+        final Thread.UncaughtExceptionHandler handler = this.handler;
+        if (handler != null) {
+            return handler;
+        }
+        // If no uncaught exception handler is set, use the current thread's existing handler if present.
+        // Otherwise use the default JBoss logging exception handler.
+        final Thread.UncaughtExceptionHandler threadHandler = Thread.currentThread().getUncaughtExceptionHandler();
+        return threadHandler != null ? threadHandler : JBossExecutors.loggingExceptionHandler();
     }
 
     /**
@@ -110,6 +169,7 @@ public abstract class ViewExecutor extends AbstractExecutorService {
         private boolean returnTasksOnShutdownNow = false;
         private boolean supportInterruptOnShutdownNow = false;
         private Thread.UncaughtExceptionHandler handler = JBossExecutors.loggingExceptionHandler();
+        private Runnable terminationTask;
 
         Builder(final Executor delegate) {
             this.delegate = delegate;
@@ -309,6 +369,30 @@ public abstract class ViewExecutor extends AbstractExecutorService {
             return handler;
         }
 
+        // ==================== Termination task ====================
+
+        /**
+         * Set the termination task of the built executor. Establishing the termination task here
+         * rather than by way of {@link ViewExecutor#setTerminationTask(Runnable)} guarantees that
+         * it is in place before the executor can be shut down, and therefore that it will be run.
+         *
+         * @param terminationTask the termination task, or {@code null} for none
+         * @return this builder
+         */
+        public Builder terminationTask(final Runnable terminationTask) {
+            this.terminationTask = terminationTask;
+            return this;
+        }
+
+        /**
+         * Get the configured termination task.
+         *
+         * @return the termination task, or {@code null} if none is configured
+         */
+        public Runnable terminationTask() {
+            return terminationTask;
+        }
+
         // ==================== Deprecated API ====================
 
         /**
@@ -442,6 +526,20 @@ public abstract class ViewExecutor extends AbstractExecutorService {
          * @throws IllegalArgumentException if the configured limits are inconsistent
          */
         public ViewExecutor build() {
+            final ViewExecutor result = buildExecutor();
+            // Safe to set after construction: the executor is not yet published, so it cannot
+            // have terminated.
+            result.setTerminationTask(terminationTask);
+            return result;
+        }
+
+        /**
+         * Construct the view executor implementation selected by this builder's configuration.
+         *
+         * @return the new view executor
+         * @throws IllegalArgumentException if the configured limits are inconsistent
+         */
+        private ViewExecutor buildExecutor() {
             final Executor delegate = Assert.checkNotNullParam("delegate", this.delegate);
             final int p = this.parallelism;
             final int ql = this.queueLimit;
@@ -483,22 +581,57 @@ public abstract class ViewExecutor extends AbstractExecutorService {
     }
 
     /**
-     * Run the termination task, if one is set. Called when the executor reaches
-     * the terminated state. Exceptions thrown by the termination task are reported
-     * to the uncaught exception handler.
+     * Run the termination task and the internal termination hook, if set. Called when the executor
+     * reaches the terminated state. Exceptions thrown by either are reported to the
+     * {@linkplain #uncaughtExceptionHandler() uncaught exception handler}.
+     *
+     * <p>Theory of operation: the task and the hook are each taken atomically, so even though more
+     * than one thread may observe the terminal transition, only the thread which successfully takes
+     * a task may run it; every other thread finds {@code null} and does nothing. The thread which
+     * runs the task is usually not ours but the delegate executor's, so (as
+     * {@code EnhancedQueueExecutor} does for its own termination task) its interrupt status is
+     * cleared for the duration of the task and restored afterwards, and its context class loader is
+     * restored afterwards as well.
      */
-    protected void runTermination() {
-        final Runnable task = ViewExecutor.this.terminationTask;
-        ViewExecutor.this.terminationTask = null;
-        if (task != null) try {
+    final void runTermination() {
+        final Runnable task = (Runnable) terminationTaskHandle.getAndSet(this, (Runnable) null);
+        final Runnable hook = (Runnable) terminationHookHandle.getAndSet(this, (Runnable) null);
+        if (task == null && hook == null) {
+            return;
+        }
+        final Thread currentThread = Thread.currentThread();
+        // be kind and un-interrupt the thread for the termination task
+        final boolean intr = Thread.interrupted();
+        final ClassLoader oldClassLoader = JBossExecutors.getContextClassLoader(currentThread);
+        try {
+            if (task != null) {
+                runTerminationTask(task, currentThread);
+            }
+            if (hook != null) {
+                runTerminationTask(hook, currentThread);
+            }
+        } finally {
+            JBossExecutors.setContextClassLoader(currentThread, oldClassLoader);
+            if (intr) {
+                currentThread.interrupt();
+            }
+        }
+    }
+
+    /**
+     * Run a single termination action, reporting any failure to the uncaught exception handler.
+     *
+     * @param task the action to run (must not be {@code null})
+     * @param currentThread the thread running the action (must not be {@code null})
+     */
+    private void runTerminationTask(final Runnable task, final Thread currentThread) {
+        try {
             task.run();
         } catch (Throwable t) {
-            Thread.UncaughtExceptionHandler configuredHandler = handler;
-            if (configuredHandler != null) {
-                try {
-                    handler.uncaughtException(Thread.currentThread(), t);
-                } catch (Throwable ignored) {
-                }
+            try {
+                uncaughtExceptionHandler().uncaughtException(currentThread, t);
+            } catch (Throwable ignored) {
+                // nothing else we can safely do here
             }
         }
     }
