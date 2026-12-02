@@ -240,6 +240,16 @@
                                     <argLine>--add-opens=java.base/java.lang=ALL-UNNAMED</argLine>
                                 </configuration>
                             </execution>
+                            <execution>
+                                <id>java25-test</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <argLine>--add-opens=java.base/java.lang=ALL-UNNAMED</argLine>
+                                </configuration>
+                            </execution>
                         </executions>
                     </plugin>
                 </plugins>
