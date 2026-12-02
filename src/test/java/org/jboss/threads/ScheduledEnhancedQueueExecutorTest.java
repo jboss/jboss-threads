@@ -21,7 +21,7 @@ public class ScheduledEnhancedQueueExecutorTest {
         EnhancedQueueExecutor eqe = new EnhancedQueueExecutor.Builder().build();
         try {
             ScheduledFuture<?> future = eqe.schedule(() -> fail("Should never run"), 1000, TimeUnit.DAYS);
-            Thread.sleep(400); // a few ms to let things percolate
+            Thread.sleep(20); // a few ms to let the scheduler register the task
             assertFalse(future.isCancelled());
             // this should succeed since the task isn't submitted yet
             assertTrue(future.cancel(false));
@@ -73,10 +73,10 @@ public class ScheduledEnhancedQueueExecutorTest {
             assertNotNull(result);
             assertTrue(result.booleanValue());
             start = System.nanoTime();
-            future = eqe.schedule(task, 500, TimeUnit.MILLISECONDS);
+            future = eqe.schedule(task, 100, TimeUnit.MILLISECONDS);
             result = future.get();
             execTime = System.nanoTime() - start;
-            expected = 500_000_000L;
+            expected = 100_000_000L;
             assertTrue(execTime >= expected, "Execution too short (expected at least " + expected + ", got " + execTime + ")");
             assertNotNull(result);
             assertTrue(result.booleanValue());
@@ -97,7 +97,7 @@ public class ScheduledEnhancedQueueExecutorTest {
                 if (ai.incrementAndGet() == 5) {
                     completeLatch.countDown();
                 }
-            }, 20, 50, TimeUnit.MILLISECONDS);
+            }, 5, 5, TimeUnit.MILLISECONDS);
             assertTrue(completeLatch.await(5, TimeUnit.SECONDS), "Completion of enough iterations");
             assertFalse(future.isDone()); // they're never done
             // don't assert, because there's a small chance it would happen to be running
@@ -125,7 +125,7 @@ public class ScheduledEnhancedQueueExecutorTest {
                 if (ai.incrementAndGet() == 5) {
                     completeLatch.countDown();
                 }
-            }, 20, 50, TimeUnit.MILLISECONDS);
+            }, 5, 5, TimeUnit.MILLISECONDS);
             assertTrue(completeLatch.await(5, TimeUnit.SECONDS), "Completion of enough iterations");
             assertFalse(future.isDone()); // they're never done
             // don't assert, because there's a small chance it would happen to be running
@@ -164,7 +164,7 @@ public class ScheduledEnhancedQueueExecutorTest {
             }
 
             public void schedule() {
-                future = eqe.scheduleWithFixedDelay(this, 0, 100, TimeUnit.MILLISECONDS);
+                future = eqe.scheduleWithFixedDelay(this, 0, 10, TimeUnit.MILLISECONDS);
             }
         };
         r.schedule();

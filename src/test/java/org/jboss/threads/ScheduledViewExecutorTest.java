@@ -75,7 +75,7 @@ public class ScheduledViewExecutorTest {
         sve.scheduleAtFixedRate(() -> {
             count.incrementAndGet();
             latch.countDown();
-        }, 0, 50, TimeUnit.MILLISECONDS);
+        }, 0, 5, TimeUnit.MILLISECONDS);
         assertThat(latch.await(3, TimeUnit.SECONDS)).isTrue();
         assertThat(count.get()).isGreaterThanOrEqualTo(3);
         sve.shutdown();
@@ -89,7 +89,7 @@ public class ScheduledViewExecutorTest {
         sve.scheduleWithFixedDelay(() -> {
             count.incrementAndGet();
             latch.countDown();
-        }, 0, 50, TimeUnit.MILLISECONDS);
+        }, 0, 5, TimeUnit.MILLISECONDS);
         assertThat(latch.await(3, TimeUnit.SECONDS)).isTrue();
         assertThat(count.get()).isGreaterThanOrEqualTo(3);
         sve.shutdown();
@@ -237,17 +237,23 @@ public class ScheduledViewExecutorTest {
     public void testRepeatingTaskCancelledOnShutdown() throws InterruptedException {
         ScheduledViewExecutor sve = new ScheduledViewExecutor(view, ses);
         AtomicInteger count = new AtomicInteger();
-        ScheduledFuture<?> future = sve.scheduleAtFixedRate(count::incrementAndGet,
-                0, 20, TimeUnit.MILLISECONDS);
+        CountDownLatch ranSeveralTimes = new CountDownLatch(3);
+        ScheduledFuture<?> future = sve.scheduleAtFixedRate(() -> {
+            count.incrementAndGet();
+            ranSeveralTimes.countDown();
+        }, 0, 5, TimeUnit.MILLISECONDS);
         // Let it run a few times
-        Thread.sleep(100);
+        assertThat(ranSeveralTimes.await(3, TimeUnit.SECONDS)).isTrue();
         sve.shutdown();
         assertThat(future.isCancelled()).isTrue();
+        // Read the count only once no scheduled task can still be running, so that an execution
+        // already in flight at the moment of shutdown cannot race the comparison below
+        assertThat(sve.awaitTermination(3, TimeUnit.SECONDS)).isTrue();
         int countAtShutdown = count.get();
         assertThat(countAtShutdown).isGreaterThan(0);
-        assertThat(sve.awaitTermination(3, TimeUnit.SECONDS)).isTrue();
-        // No more executions after shutdown
-        Thread.sleep(100);
+        // No more executions after shutdown: an uncancelled task would fire several more times
+        // within this window
+        Thread.sleep(25);
         assertThat(count.get()).isEqualTo(countAtShutdown);
     }
 

@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -334,7 +333,7 @@ public class SimpleViewExecutorTest {
             view.execute(() -> {});
             view.execute(() -> {});
 
-            Awaitility.waitAtMost(3, TimeUnit.SECONDS)
+            Polling.waitAtMostSeconds(3)
                     .untilAsserted(() -> assertThat(startedCount.get()).isEqualTo(2));
 
             view.shutdownNow();

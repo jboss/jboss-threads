@@ -1,6 +1,5 @@
 package org.jboss.threads;
 
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -79,12 +78,12 @@ public class QueuelessViewExecutorTest {
         assertThatThrownBy(() -> view.execute(NullRunnable.getInstance()))
                 .as("Submitting work after invoking shutdown or shutdownNow should fail")
                 .isInstanceOf(RejectedExecutionException.class);
-        Awaitility.waitAtMost(3, TimeUnit.SECONDS).untilAsserted(() -> {
+        Polling.waitAtMostSeconds(3).untilAsserted(() -> {
             assertThat(interrupted).isTrue();
             assertThat(view.isTerminated()).isFalse();
         });
         interruptedLatch.countDown();
-        Awaitility.waitAtMost(3, TimeUnit.SECONDS)
+        Polling.waitAtMostSeconds(3)
                 .untilAsserted(() -> assertThat(view.isTerminated()).as("%s", view).isTrue());
 
         assertCleanShutdown(cached);
@@ -167,10 +166,14 @@ public class QueuelessViewExecutorTest {
         assertThat(view.isShutdown()).isEqualTo(cached.isShutdown()).isFalse();
         assertThat(view.isTerminated()).isEqualTo(cached.isTerminated()).isFalse();
         CountDownLatch executionStartedLatch = new CountDownLatch(1);
+        CountDownLatch releaseTaskLatch = new CountDownLatch(1);
         view.execute(() -> {
             try {
                 executionStartedLatch.countDown();
-                Thread.sleep(500);
+                // Hold the task open until the test has observed the executor in its shut-down but
+                // not-yet-terminated state. A plain shutdown must not interrupt us; if it does, the
+                // await below throws and the assertions on 'interrupted' fail.
+                releaseTaskLatch.await();
             } catch (InterruptedException e) {
                 interrupted.set(true);
             }
@@ -181,8 +184,10 @@ public class QueuelessViewExecutorTest {
         assertThatThrownBy(() -> view.execute(NullRunnable.getInstance()))
                 .as("Submitting work after invoking shutdown or shutdown should fail")
                 .isInstanceOf(RejectedExecutionException.class);
-        assertThat(view.isTerminated()).isFalse();
-        Awaitility.waitAtMost(3, TimeUnit.SECONDS)
+        assertThat(view.isTerminated()).as("The task is still running: %s", view).isFalse();
+        assertThat(interrupted).as("'shutdown' must not interrupt a running task").isFalse();
+        releaseTaskLatch.countDown();
+        Polling.waitAtMostSeconds(3)
                 .untilAsserted(() -> assertThat(view.isTerminated()).as("%s", view).isTrue());
         assertThat(interrupted).isFalse();
 
