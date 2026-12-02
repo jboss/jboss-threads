@@ -18,6 +18,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class EnhancedThreadQueueExecutorTestCase {
 
+    /**
+     * The keepalive time used by {@link #testKeepaliveTimeWithCoreThreadTimeoutEnabled()}, which is the only test here
+     * which has to wait for the keepalive period to elapse before it can observe its expected outcome. It is kept
+     * short so that the test does not spend a second of wall clock time waiting for idle threads to exit; a shorter
+     * keepalive can only make threads exit sooner, so it cannot make the test flaky.
+     */
+    private static final long SHORT_KEEPALIVE_TIME_MILLIS = 100;
+
+    /**
+     * The interval at which {@link #waitForPoolSize} and {@link #waitForActiveCount} re-examine the executor. The
+     * conditions they wait for are satisfied by pool threads which are already running, so this is kept small: it is
+     * the granularity with which every such wait overshoots.
+     */
+    private static final long POLL_INTERVAL_MILLIS = 5;
+
     private int coreSize = 4;
     private int maxSize = 7;
     private long keepaliveTimeMillis = 1000;
@@ -266,8 +281,10 @@ public class EnhancedThreadQueueExecutorTestCase {
      */
     @Test
     public void testKeepaliveTimeWithCoreThreadTimeoutEnabled() throws TimeoutException, InterruptedException {
+        // This test waits for every thread in the pool to time out, so it uses a short keepalive rather than the
+        // one second used elsewhere.
         EnhancedQueueExecutor executor = (new EnhancedQueueExecutor.Builder())
-                .setKeepAliveTime(Duration.ofMillis(keepaliveTimeMillis))
+                .setKeepAliveTime(Duration.ofMillis(SHORT_KEEPALIVE_TIME_MILLIS))
                 .allowCoreThreadTimeOut(true)
                 .setCorePoolSize(coreSize)
                 .setMaximumPoolSize(maxSize)
@@ -306,7 +323,7 @@ public class EnhancedThreadQueueExecutorTestCase {
 
     private void waitForPoolSize(EnhancedQueueExecutor executor, int expectedPoolSize, long waitMillis) throws TimeoutException, InterruptedException {
         long deadline = System.currentTimeMillis() + waitMillis;
-        long delayMillis = 100;
+        long delayMillis = POLL_INTERVAL_MILLIS;
 
         do {
             if (executor.getPoolSize() == expectedPoolSize) {
@@ -322,7 +339,7 @@ public class EnhancedThreadQueueExecutorTestCase {
 
     private void waitForActiveCount(EnhancedQueueExecutor executor, int expectedActiveCount, long waitMillis) throws TimeoutException, InterruptedException {
         long deadline = System.currentTimeMillis() + waitMillis;
-        long delayMillis = 100;
+        long delayMillis = POLL_INTERVAL_MILLIS;
 
         do {
             if (executor.getActiveCount() == expectedActiveCount) {

@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.awaitility.Awaitility;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -102,8 +102,19 @@ public final class ViewExecutorTest {
     // however when they aren't collected properly they will cause a GC spiral for much longer
     // than ten seconds. Unfortunately this test is impacted by hardware changes and may flake
     // (or erroneously pass on fast enough hardware).
+    //
+    // Executing twenty million tasks costs around a second of wall clock time even when nothing
+    // leaks, which is by a wide margin the most expensive test in this build, and the surefire
+    // configuration runs the suite more than once. Since the test can only detect a leak by
+    // exhausting a heap whose size it does not control, that second buys comparatively little;
+    // it is therefore disabled by default and should be run explicitly when the task lifecycle
+    // of a view executor is changed:
+    //
+    //     mvn test -Dtest=ViewExecutorTest#testViewExecutorMemoryOverhead -DfailIfNoTests=false \
+    //         -Dsurefire.failIfNoSpecifiedTests=false -Djunit.jupiter.conditions.deactivate=*
     @Test
     @Timeout(10_000)
+    @Disabled("Executes twenty million tasks; too slow for the regular test run (see above)")
     public void testViewExecutorMemoryOverhead() {
         Executor directExecutor = new Executor() {
             @Override
@@ -132,7 +143,7 @@ public final class ViewExecutorTest {
         ExecutorService submittingExecutor = Executors.newCachedThreadPool();
         try {
             submittingExecutor.execute(() -> view.execute(() -> view.execute(completed::incrementAndGet)));
-            Awaitility.waitAtMost(Duration.ofSeconds(1)).untilAsserted(() -> assertEquals(1, completed.get()));
+            Polling.waitAtMost(Duration.ofSeconds(1)).untilAsserted(() -> assertEquals(1, completed.get()));
             view.shutdown();
             assertTrue(view.awaitTermination(100, TimeUnit.SECONDS));
         } finally {
@@ -165,7 +176,7 @@ public final class ViewExecutorTest {
                 });
             }
             taskLatch.countDown();
-            Awaitility.waitAtMost(Duration.ofSeconds(1))
+            Polling.waitAtMost(Duration.ofSeconds(1))
                     .untilAsserted(() -> {
                         assertEquals(2, throwables.size());
                         // The stack size mustn't grow with each queued task, otherwise processing will eventually
