@@ -5,10 +5,10 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -31,8 +31,16 @@ import io.smallrye.common.constraint.Assert;
  * <p>A running scheduled task (one whose timer has fired and whose body is executing) participates
  * in this executor's running count, ensuring that {@link #awaitTermination(long, TimeUnit)} waits
  * for it to complete.
+ *
+ * <p>This executor is itself a {@link ViewExecutor}, and so supports a
+ * {@linkplain #setTerminationTask(Runnable) termination task} of its own. That task is run when the
+ * <em>composite</em> terminates, that is, when both the scheduled-task side and the composed view
+ * have terminated, whichever happens last. The composed view's own termination task, if any, is
+ * independent of it and runs when the view alone terminates. Unless an
+ * {@linkplain #setExceptionHandler(Thread.UncaughtExceptionHandler) exception handler} is set on
+ * this executor, a failing termination task is reported to the handler of the thread which runs it.
  */
-public class ScheduledViewExecutor extends AbstractExecutorService implements ScheduledExecutorService {
+public class ScheduledViewExecutor extends ViewExecutor implements ScheduledExecutorService {
 
     // ==============================================================================================
     // State word layout
@@ -95,6 +103,12 @@ public class ScheduledViewExecutor extends AbstractExecutorService implements Sc
     public ScheduledViewExecutor(final ViewExecutor view, final ScheduledExecutorService ses) {
         this.view = Assert.checkNotNullParam("view", view);
         this.ses = Assert.checkNotNullParam("ses", ses);
+        // Observe the view's termination without consuming its user-visible termination task:
+        // the composite may terminate on either side, and this is the only notification we get
+        // for the view side. Publishing `this` here is safe: the hook field is volatile, so any
+        // thread which observes the hook also observes every field written above it, and the
+        // not-yet-shut-down state word it then reads correctly reports "not terminated".
+        view.setTerminationHook(this::checkTermination);
     }
 
     // ==============================================================================================
@@ -140,7 +154,7 @@ public class ScheduledViewExecutor extends AbstractExecutorService implements Sc
 
     /**
      * If the given state represents termination of the scheduled-task side,
-     * unpark all waiting threads.
+     * unpark all waiting threads and check for termination of the composite.
      *
      * @param state the state word snapshot to check
      */
@@ -149,6 +163,20 @@ public class ScheduledViewExecutor extends AbstractExecutorService implements Sc
             for (Thread t : scheduledWaiters) {
                 LockSupport.unpark(t);
             }
+            checkTermination();
+        }
+    }
+
+    /**
+     * Run the termination task if the composite has terminated, that is, if both the
+     * scheduled-task side and the composed view have terminated. Called from both sides as each
+     * terminates; the side which terminates last finds the composite terminated. In the case where
+     * both sides terminate concurrently, both may find it terminated, but the termination task is
+     * taken atomically and so is run exactly once.
+     */
+    private void checkTermination() {
+        if (isTerminated()) {
+            runTermination();
         }
     }
 
@@ -168,11 +196,6 @@ public class ScheduledViewExecutor extends AbstractExecutorService implements Sc
     // Shutdown
     // ==============================================================================================
 
-    @Override
-    public void shutdown() {
-        shutdown(false);
-    }
-
     /**
      * Initiate an orderly shutdown. New tasks and scheduled tasks are rejected after this call.
      * Previously submitted immediate tasks continue to execute. Previously scheduled tasks that
@@ -180,6 +203,7 @@ public class ScheduledViewExecutor extends AbstractExecutorService implements Sc
      *
      * @param interrupt {@code true} to interrupt running scheduled tasks
      */
+    @Override
     public void shutdown(final boolean interrupt) {
         // Set our own shutdown bit first, so schedule() rejects immediately
         long snapshot = (long) stateHandle.getVolatile(this);

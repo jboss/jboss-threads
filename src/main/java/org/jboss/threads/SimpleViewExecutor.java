@@ -202,12 +202,20 @@ final class SimpleViewExecutor extends ViewExecutor {
     // ==============================================================================================
 
     /**
-     * If the given state represents termination, unpark all waiting threads and run the termination task.
+     * If the given state change is the transition <em>into</em> termination, unpark all waiting
+     * threads and run the termination task.
      *
-     * @param state the state word snapshot to check
+     * <p>The transition must be examined rather than only the new state, because
+     * {@link #isTerminated(long)} holds both with and without the interrupt bit set: a
+     * {@link #shutdown(boolean) shutdown(true)} or {@link #shutdownNow()} issued against an
+     * already-terminated executor also produces a terminated state, and must not re-enter the
+     * termination path.
+     *
+     * @param oldState the state word before the change
+     * @param newState the state word after the change
      */
-    private void notifyTermination(long state) {
-        if (isTerminated(state)) {
+    private void notifyTermination(long oldState, long newState) {
+        if (isTerminated(newState) && ! isTerminated(oldState)) {
             for (Thread t : terminationWaiters) {
                 LockSupport.unpark(t);
             }
@@ -266,7 +274,7 @@ final class SimpleViewExecutor extends ViewExecutor {
                 long newState = snapshot - SUBMITTED_ONE;
                 long witness = casState(snapshot, newState);
                 if (witness == snapshot) {
-                    notifyTermination(newState);
+                    notifyTermination(snapshot, newState);
                     break;
                 }
                 snapshot = witness;
@@ -295,7 +303,7 @@ final class SimpleViewExecutor extends ViewExecutor {
                 if (interrupt) {
                     interruptRunningTasks();
                 }
-                notifyTermination(newState);
+                notifyTermination(snapshot, newState);
                 break;
             }
             snapshot = witness;
@@ -314,7 +322,7 @@ final class SimpleViewExecutor extends ViewExecutor {
             long witness = casState(snapshot, newState);
             if (witness == snapshot) {
                 interruptRunningTasks();
-                notifyTermination(newState);
+                notifyTermination(snapshot, newState);
                 break;
             }
             snapshot = witness;
@@ -485,22 +493,6 @@ final class SimpleViewExecutor extends ViewExecutor {
                 wrapper.interrupt();
             }
         }
-    }
-
-    /**
-     * Retrieve the uncaught exception handler, falling back to the current thread's handler
-     * or the default logging handler.
-     *
-     * @return the exception handler to use (never {@code null})
-     */
-    private Thread.UncaughtExceptionHandler uncaughtExceptionHandler() {
-        Thread.UncaughtExceptionHandler handler = getExceptionHandler();
-        if (handler != null) {
-            return handler;
-        }
-        Thread.UncaughtExceptionHandler threadHandler =
-                Thread.currentThread().getUncaughtExceptionHandler();
-        return threadHandler != null ? threadHandler : JBossExecutors.loggingExceptionHandler();
     }
 
     @Override
@@ -682,7 +674,7 @@ final class SimpleViewExecutor extends ViewExecutor {
             long newState = snapshot - RUNNING_ONE;
             long witness = casState(snapshot, newState);
             if (witness == snapshot) {
-                notifyTermination(newState);
+                notifyTermination(snapshot, newState);
                 return;
             }
             snapshot = witness;
@@ -698,7 +690,7 @@ final class SimpleViewExecutor extends ViewExecutor {
             long newState = snapshot - SUBMITTED_ONE;
             long witness = casState(snapshot, newState);
             if (witness == snapshot) {
-                notifyTermination(newState);
+                notifyTermination(snapshot, newState);
                 return;
             }
             snapshot = witness;

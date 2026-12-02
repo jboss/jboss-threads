@@ -11,6 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
@@ -407,6 +408,105 @@ public class SimpleViewExecutorTest {
         view.shutdown();
         assertThat(terminationRan.get()).isTrue();
         assertThat(view.isTerminated()).isTrue();
+    }
+
+    @Test
+    public void testBuilderTerminationTask() {
+        AtomicInteger terminationRuns = new AtomicInteger();
+        ViewExecutor view = ViewExecutor.builder(Runnable::run)
+                .unlimitedParallelism()
+                .terminationTask(terminationRuns::incrementAndGet)
+                .build();
+        assertThat(view.getTerminationTask()).isNotNull();
+        view.shutdown();
+        assertThat(terminationRuns.get()).isOne();
+        // the task is consumed once it has been run
+        assertThat(view.getTerminationTask()).isNull();
+    }
+
+    /**
+     * The terminated state of this executor is reached both with and without the interrupt bit set,
+     * so a {@code shutdown(true)} or {@code shutdownNow()} against an already-terminated executor
+     * used to re-enter the termination path. That re-entry is also what made it possible for two
+     * threads to run the same termination task concurrently (one completing the last task, one
+     * setting the interrupt bit), as the task was cleared by a plain read-then-write.
+     */
+    @Test
+    public void testTerminationPathIsNotReenteredAfterTermination() {
+        AtomicInteger terminationRuns = new AtomicInteger();
+        ViewExecutor view = ViewExecutor.builder(Runnable::run)
+                .unlimitedParallelism()
+                .terminationTask(terminationRuns::incrementAndGet)
+                .build();
+        view.shutdown();
+        assertThat(view.isTerminated()).isTrue();
+        assertThat(terminationRuns.get()).isOne();
+
+        // Each of these produces a terminated state word again; none of them may run a termination task.
+        view.setTerminationTask(terminationRuns::incrementAndGet);
+        view.shutdown();
+        view.shutdown(true);
+        assertThat(view.shutdownNow()).isEmpty();
+        assertThat(terminationRuns.get()).isOne();
+    }
+
+    @Test
+    public void testTerminationTaskFailureIsReportedToHandler() {
+        AtomicReference<Throwable> caught = new AtomicReference<>();
+        RuntimeException failure = new RuntimeException("termination task failure");
+        ViewExecutor view = ViewExecutor.builder(Runnable::run)
+                .unlimitedParallelism()
+                .uncaughtHandler((thread, thrown) -> caught.set(thrown))
+                .terminationTask(() -> {
+                    throw failure;
+                })
+                .build();
+        view.shutdown();
+        assertThat(caught.get()).isSameAs(failure);
+    }
+
+    /**
+     * The termination task normally runs on a thread belonging to the delegate executor, so its
+     * interrupt status must be left exactly as it was found.
+     */
+    @Test
+    public void testTerminationTaskRunsUninterruptedAndRestoresInterrupt() {
+        AtomicBoolean interruptedDuringTask = new AtomicBoolean(true);
+        ViewExecutor view = ViewExecutor.builder(Runnable::run)
+                .unlimitedParallelism()
+                .terminationTask(() -> interruptedDuringTask.set(Thread.currentThread().isInterrupted()))
+                .build();
+        Thread.currentThread().interrupt();
+        try {
+            view.shutdown();
+            assertThat(interruptedDuringTask.get()).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            // clear the interrupt status so that it cannot leak into another test
+            Thread.interrupted();
+        }
+    }
+
+    /**
+     * Likewise, a termination task which replaces the context class loader must not leave it
+     * installed on the delegate executor's thread.
+     */
+    @Test
+    public void testTerminationTaskRestoresContextClassLoader() {
+        ClassLoader taskClassLoader = new ClassLoader() {
+        };
+        ViewExecutor view = ViewExecutor.builder(Runnable::run)
+                .unlimitedParallelism()
+                .terminationTask(() -> Thread.currentThread().setContextClassLoader(taskClassLoader))
+                .build();
+        Thread currentThread = Thread.currentThread();
+        ClassLoader original = currentThread.getContextClassLoader();
+        try {
+            view.shutdown();
+            assertThat(currentThread.getContextClassLoader()).isSameAs(original);
+        } finally {
+            currentThread.setContextClassLoader(original);
+        }
     }
 
     // ==============================================================================================

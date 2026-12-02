@@ -260,6 +260,39 @@ public final class ViewExecutorTest {
         }
     }
 
+    @Test
+    public void testTerminationTask() {
+        AtomicInteger terminationRuns = new AtomicInteger();
+        final ViewExecutor ve = ViewExecutor.builder(JBossExecutors.directExecutor())
+                .terminationTask(terminationRuns::incrementAndGet)
+                .build();
+        ve.shutdown();
+        assertTrue(ve.isTerminated());
+        assertEquals(1, terminationRuns.get());
+        // a termination task runs at most once, no matter how shutdown is subsequently requested
+        ve.shutdown(true);
+        assertTrue(ve.shutdownNow().isEmpty());
+        assertEquals(1, terminationRuns.get());
+    }
+
+    @Test
+    public void testTerminationTaskAwaitsLastTask() {
+        final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+        AtomicInteger terminationRuns = new AtomicInteger();
+        final ViewExecutor ve = ViewExecutor.builder(new QueuedExecutor(tasks))
+                .terminationTask(terminationRuns::incrementAndGet)
+                .build();
+        ve.execute(() -> {
+        });
+        ve.shutdown();
+        assertFalse(ve.isTerminated());
+        assertEquals(0, terminationRuns.get());
+        // the termination task runs on the thread which completes the last task
+        tasks.poll().run();
+        assertTrue(ve.isTerminated());
+        assertEquals(1, terminationRuns.get());
+    }
+
     private static class QueuedExecutor implements Executor {
         private final ArrayDeque<Runnable> executedTasks;
 
