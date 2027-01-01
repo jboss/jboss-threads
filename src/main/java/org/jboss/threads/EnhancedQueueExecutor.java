@@ -1591,6 +1591,9 @@ public final class EnhancedQueueExecutor extends AbstractExecutorService impleme
             if (initial != null) {
                 this.initialTask = null;
                 initial.run();
+                // The variable is still in scope while the thread runs its other tasks. Some compilers (and the interpreter)
+                // may keep its value reachable until then, and with it the context class loader of the initial task.
+                initial = null;
             }
 
             runThreadBody();
